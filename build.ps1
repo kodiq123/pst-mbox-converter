@@ -24,5 +24,5 @@ if (-not $Iscc) { throw 'Inno Setup 6 não encontrado. Instale-o ou informe -Isc
 Invoke-Checked { & $Iscc /Qp "/DAppVersion=$Version" installer/setup.iss }
 
 $setup = Get-Item "dist/PST-MBOX-Converter-Setup-$Version.exe"
-"$((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower())  $($setup.Name)" | Set-Content "$($setup.FullName).sha256" -Encoding ascii
+"$((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower())  $($setup.Name)`n" | Set-Content "$($setup.FullName).sha256" -Encoding ascii -NoNewline
 Write-Host "Pronto: $($setup.FullName)"
