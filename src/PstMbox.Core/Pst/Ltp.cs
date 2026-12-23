@@ -110,7 +110,9 @@ internal sealed class LtpReader(NdbFile ndb, Func<ushort, PropName?> names, Func
             if (n == null) return;
             key = n;
         }
-        if (type == PT.String8) { type = PT.Unicode; data = Encoding.Unicode.GetBytes(ansi().GetString(data).TrimEnd('\0')); }
+        // Files of Outlook 97-2002 store HTML as an 8-bit string, but in the code page of the message (PidTagInternetCodepage).
+        if (type == PT.String8 && id == P.Html) { type = PT.Binary; data = data.AsSpan().TrimEnd((byte)0).ToArray(); }
+        else if (type == PT.String8) { type = PT.Unicode; data = Encoding.Unicode.GetBytes(ansi().GetString(data).TrimEnd('\0')); }
         else if (type == (PT.String8 | PT.MvFlag))
         {
             type = PT.MvUnicode;

@@ -33,7 +33,7 @@ public sealed class MapiToMime(bool keepOutlookProps)
         string? bigBlob = null;
         if (keepOutlookProps)
         {
-            string blob = PropBlob.Encode(m.Props), people = m.Recipients.Count > 0 ? PropBlob.Encode(m.Recipients) : "";
+            string blob = PropBlob.Encode(m.Props), people = m.Recipients.Count > 0 ? PropBlob.Encode(m.Recipients, PropBlob.Addressees(headers.Select(h => h.Name + ":" + h.Value))) : "";
             if (blob.Length + people.Length <= MaxHeaderBlob || IsSmime(m))
             {
                 headers.Add((PropBlob.Header, Fold(blob)));
@@ -44,7 +44,7 @@ public sealed class MapiToMime(bool keepOutlookProps)
 
         foreach (var (name, value) in headers)
         {
-            output.Write(Encoding.UTF8.GetBytes(name + ":" + (value.StartsWith(' ') || value.StartsWith('\t') || value.StartsWith("\r\n") ? "" : " ") + value + "\r\n"));
+            output.Write(Encoding.UTF8.GetBytes(name + ":" + (value.StartsWith(' ') || value.StartsWith('\t') || value.StartsWith("\r\n", StringComparison.Ordinal) ? "" : " ") + value + "\r\n"));
         }
         output.Write("MIME-Version: 1.0\r\n"u8);
 

@@ -30,6 +30,15 @@ public sealed class FolderResult
 
 public enum Severity { Info, Warning, Error }
 
+public static class Words
+{
+    public static string Count(int n, string one, string many) => $"{n:N0} {(n == 1 ? one : many)}";
+
+    public static string Duration(TimeSpan t) => t.TotalSeconds < 1 ? "menos de 1 segundo"
+        : t.TotalMinutes < 1 ? Count(t.Seconds, "segundo", "segundos")
+        : t.TotalHours < 1 ? $"{t.Minutes} min {t.Seconds} s" : $"{(int)t.TotalHours} h {t.Minutes} min";
+}
+
 public sealed class ConversionReport
 {
     const int MaxIssues = 5000;
@@ -49,6 +58,11 @@ public sealed class ConversionReport
     public int Failed => SourceCount - Converted;
     public bool VerificationFailed => Folders.Any(f => f.Verified >= 0 && f.Verified != f.Converted);
     public bool Success => Failed == 0 && !VerificationFailed;
+    /// <summary>Messages that were never downloaded, so they are not in the source files at all.</summary>
+    public int OnServerOnly { get; internal set; }
+    public string Headline => !Success ? "Conversão concluída com pendências"
+        : OnServerOnly == 0 ? "Conversão concluída sem perdas"
+        : $"Conversão concluída, mas {Words.Count(OnServerOnly, "mensagem está", "mensagens estão")} só no servidor";
 
     internal void Add(Severity level, string text)
     {
@@ -60,14 +74,15 @@ public sealed class ConversionReport
     {
         Elapsed = DateTime.Now - Started;
         static string E(object? s) => WebUtility.HtmlEncode(s?.ToString() ?? "");
+        bool good = Success && OnServerOnly == 0;
         var sb = new StringBuilder();
         sb.Append($$"""
             <!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Relatório de conversão</title>
             <style>body{font:15px/1.5 "Segoe UI",sans-serif;margin:40px auto;max-width:960px;padding:0 20px;color:#1c2430}h1{font-size:24px;margin:0}h2{font-size:17px;margin-top:32px}
             table{border-collapse:collapse;width:100%}td,th{padding:6px 10px;border-bottom:1px solid #dde2e8;text-align:left}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
-            .status{padding:12px 16px;margin:20px 0;border-left:4px solid {{(Success ? "#1a7f4b" : "#b42318")}};background:{{(Success ? "#eef8f2" : "#fdf0ee")}}}.bad{color:#b42318;font-weight:600}p.meta{color:#5a6675;overflow-wrap:anywhere}</style>
-            <h1>{{E(Title)}}</h1><p class="meta">Origem: {{E(Source)}}<br>Destino: {{E(Output)}}<br>Início: {{E(Started.ToString("dd/MM/yyyy HH:mm:ss"))}} · Duração: {{E(Elapsed.ToString(@"hh\:mm\:ss"))}}</p>
-            <div class="status"><strong>{{(Success ? "Conversão concluída sem perdas." : "Conversão concluída com pendências.")}}</strong> {{Converted}} de {{SourceCount}} itens convertidos{{(Failed > 0 ? $", {Failed} não convertidos" : "")}}.</div>
+            .status{padding:12px 16px;margin:20px 0;border-left:4px solid {{(good ? "#1a7f4b" : "#b42318")}};background:{{(good ? "#eef8f2" : "#fdf0ee")}}}.bad{color:#b42318;font-weight:600}p.meta{color:#5a6675;overflow-wrap:anywhere}</style>
+            <h1>{{E(Title)}}</h1><p class="meta">Origem: {{E(Source)}}<br>Destino: {{E(Output)}}<br>Início: {{E(Started.ToString("dd/MM/yyyy HH:mm:ss"))}} · Duração: {{Words.Duration(Elapsed)}}</p>
+            <div class="status"><strong>{{E(Headline)}}.</strong> {{$"{Converted:N0}"}} de {{Words.Count(SourceCount, "item convertido", "itens convertidos")}}{{(Failed > 0 ? ", " + Words.Count(Failed, "não convertido", "não convertidos") : "")}}.</div>
             <h2>Pastas</h2><table><tr><th>Pasta<th class="n">Na origem<th class="n">Convertidos<th class="n">Conferidos<th>Observação
             """);
         foreach (var f in Folders)
@@ -82,7 +97,7 @@ public sealed class ConversionReport
             foreach (var (level, text) in Issues)
                 sb.Append($"<tr{(level == Severity.Error ? " class=\"bad\"" : "")}><td>{(level switch { Severity.Error => "Erro", Severity.Warning => "Aviso", _ => "Informação" })}<td>{E(text)}");
             sb.Append("</table>");
-            if (SuppressedIssues > 0) sb.Append($"<p>Mais {SuppressedIssues} ocorrências não listadas.</p>");
+            if (SuppressedIssues > 0) sb.Append($"<p>Mais {Words.Count(SuppressedIssues, "ocorrência não listada", "ocorrências não listadas")}.</p>");
         }
         sb.Append("</html>");
         Directory.CreateDirectory(directory);

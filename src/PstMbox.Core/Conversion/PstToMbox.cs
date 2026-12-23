@@ -19,7 +19,7 @@ public sealed class PstToMbox(ConversionOptions options, IProgress<Progress>? pr
     int _done, _total;
 
     /// <param name="selected">Folder ids to export, or null for all.</param>
-    /// <param name="includeOutside">Also export folders Outlook does not show (recoverable items, sync issues...).</param>
+    /// <param name="includeOutside">Also export folders Outlook does not show (recoverable items, contact caches...), whatever was selected.</param>
     public ConversionReport Run(PstReader reader, string outputDirectory, IReadOnlySet<uint>? selected = null, bool includeOutside = false, CancellationToken cancel = default)
     {
         _reader = reader;
@@ -42,9 +42,9 @@ public sealed class PstToMbox(ConversionOptions options, IProgress<Progress>? pr
                 extra.Children.Add(copy);
             }
         else if (reader.Outside.Count > 0)
-            _report.Add(Severity.Info, $"{reader.Outside.Sum(f => f.Messages.Count)} itens em pastas internas que o Outlook não mostra ({string.Join(", ", reader.Outside.Select(f => f.Name).Distinct().Take(8))}) não foram exportados. Marque \"Incluir pastas ocultas\" para exportá-los.");
+            _report.Add(Severity.Info, $"Pastas internas que o Outlook não mostra ({string.Join(", ", reader.Outside.Select(f => f.Name).Distinct().Take(8))}) não foram exportadas: {Words.Count(reader.Outside.Sum(f => f.Messages.Count), "item", "itens")}. Marque \"Incluir pastas ocultas\" para incluí-las.");
 
-        bool Wanted(PstFolder f) => selected == null || selected.Contains(f.Id) || f.Id == 0;
+        bool Wanted(PstFolder f) => selected == null || selected.Contains(f.Id) || f == extra || extra.Children.Contains(f);
         _total = root.SelfAndDescendants().Concat(extra.SelfAndDescendants()).Where(Wanted).Sum(f => f.Messages.Count);
         try
         {
@@ -93,7 +93,7 @@ public sealed class PstToMbox(ConversionOptions options, IProgress<Progress>? pr
         {
             var childFile = MailTree.Unique(MailTree.FileName(c.Name), taken);
             var key = Path.GetRelativePath(_staging, Path.Combine(sub, childFile)).Replace('\\', '/');
-            _manifest.Folders[key] = new(c.Name, c.ContainerClass is "" ? null : c.ContainerClass);
+            _manifest.Folders[key] = new(c.Name, c.ContainerClass is "" ? null : c.ContainerClass, Comment: c.Props.GetString(P.Comment) is { Length: > 0 } comment ? comment : null);
             Export(c, sub, childFile, displayPath == "" ? c.Name : displayPath + " / " + c.Name, wanted, reports, null);
         }
     }
@@ -102,8 +102,8 @@ public sealed class PstToMbox(ConversionOptions options, IProgress<Progress>? pr
     {
         var result = new FolderResult { Path = path, Source = folder.Messages.Count };
         _report.Folders.Add(result);
-        if (folder.Recovered > 0) result.Note = $"{folder.Recovered} fora do índice da pasta, recuperados. ";
-        if (folder.Hidden > 0) result.Note += $"{folder.Hidden} itens de configuração do Outlook não se aplicam ao MBOX.";
+        if (folder.Recovered > 0) result.Note = Words.Count(folder.Recovered, "item fora do índice da pasta foi recuperado. ", "itens fora do índice da pasta foram recuperados. ");
+        if (folder.Hidden > 0) result.Note += Words.Count(folder.Hidden, "item de configuração do Outlook não se aplica ao MBOX.", "itens de configuração do Outlook não se aplicam ao MBOX.");
         var contacts = new StringBuilder();
         var calendar = new StringBuilder();
         int headersOnly = 0;
@@ -138,7 +138,8 @@ public sealed class PstToMbox(ConversionOptions options, IProgress<Progress>? pr
                 _report.Add(Severity.Error, $"{path} — item 0x{id:X} \"{subject}\" não convertido: {e.Message}");
             }
         }
-        if (headersOnly > 0) _report.Add(Severity.Warning, $"{path}: {headersOnly} mensagens tinham só o cabeçalho baixado do servidor; o corpo nunca esteve neste arquivo.");
+        _report.OnServerOnly += headersOnly;
+        if (headersOnly > 0) _report.Add(Severity.Warning, $"{path}: {Words.Count(headersOnly, "mensagem tinha", "mensagens tinham")} só o cabeçalho baixado do servidor; o corpo nunca esteve neste arquivo.");
         SavePim(reports, path, ".vcf", contacts.ToString());
         if (calendar.Length > 0) SavePim(reports, path, ".ics", Pim.Calendar(calendar.ToString()));
     }

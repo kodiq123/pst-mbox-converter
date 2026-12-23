@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using PstMbox.Conversion;
 using PstMbox.Mapi;
 using PstMbox.Pst;
 
@@ -13,7 +14,8 @@ public class PstTests : TempTest
     {
         var m = Mail("Assunto", "corpo");
         m.Attachments.Add(new MapiAttachment { Open = () => new MemoryStream(new byte[10_000]) });
-        m.Attachments[0].Props.Set(0x3707, "a.bin");
+        m.Attachments[0].Props.Set(P.AttachLongName, "a.bin");
+        m.Attachments[0].Props.Set(P.AttachHidden, true);
         using var r = new PstReader(WritePst("scan.pst", ("Pasta", m)));
         var ndb = r.Ndb;
         long Stored(ulong bid) => bid == 0 ? 0 : ndb.DataBlocks(bid).Sum(b => (long)ndb.ReadBlock(b).Length);
@@ -24,7 +26,7 @@ public class PstTests : TempTest
         var read = r.ReadMessage(node.Nid);
         Assert.Equal(Tree(node), (long)read.Props.GetInt(P.MessageSize)!.Value);
         var a = read.Attachments.Single();
-        Assert.Equal(10_000 + a.Props.Items.Where(i => i.Key != P.AttachData).Sum(i => i.Value.Data.Length), a.Props.GetInt(P.AttachSize));
+        Assert.Equal(10_000 + a.Props.Items.Where(i => i.Key != P.AttachData).Sum(i => i.Value.Type == PT.Boolean ? 1 : i.Value.Data.Length), a.Props.GetInt(P.AttachSize));
 
         // Row identifiers are never zero.
         var recipients = ndb.SubNodes(node.SubBid).Values.Single(n => n.Nid == Nid.RecipientTable);
@@ -46,13 +48,11 @@ public class PstTests : TempTest
     [Fact]
     public void Reads_a_file_created_by_Outlook()
     {
-        using (var gz = new GZipStream(System.IO.File.OpenRead(Path.Combine(AppContext.BaseDirectory, "fixtures", "outlook.pst.gz")), CompressionMode.Decompress))
-        using (var f = System.IO.File.Create(At("outlook.pst"))) gz.CopyTo(f);
-        using var r = new PstReader(At("outlook.pst"));
+        using var r = new PstReader(Sample("outlook.pst"));
         Assert.Empty(r.Warnings);
         Assert.Equal(PstFormat.Unicode, r.Format);
         var all = r.Root.SelfAndDescendants().ToList();
-        Assert.Contains(all, f => f.IsWastebasket && f.Name == "Deleted Items");
+        Assert.Equal("Deleted Items", all.Single(f => f.Id == Trash(r)).Name);
         var inbox = all.Single(f => f.Name == "Caixa de Entrada");
         var m = r.ReadMessage(inbox.Messages.Single());
         Assert.Equal("RE: Olá, acentuação €uro 日本", m.Subject);
@@ -153,6 +153,22 @@ public class PstTests : TempTest
     }
 
     [Fact]
+    public void Fast_checksum_follows_the_definition()
+    {
+        for (int n = 0; n < 70; n++)
+        {
+            var d = Noise(n, n);
+            uint c = 0;
+            foreach (var b in d)
+            {
+                c ^= b;
+                for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+            }
+            Assert.Equal(c, NdbCrypt.Crc(d));
+        }
+    }
+
+    [Fact]
     public void Rejects_files_that_are_not_pst()
     {
         System.IO.File.WriteAllBytes(At("x.pst"), Noise(5000));
@@ -213,6 +229,51 @@ public class PstTests : TempTest
         Assert.Equal(new string('a', 30_000), got.Props.GetString(P.Body));
         Assert.Equal(Noise(200_000), Bytes(got.Attachments.Single()));
     }
+
+    [Fact]
+    public void Finds_in_an_OST_what_Outlook_shows()
+    {
+        // The folders and names of a genuine file of Outlook 2016.
+        using (var w = new PstWriter(At("o.pst"), ""))
+        {
+            void Put(PstWriter.Folder at, string name, bool hidden = false, params string[] inside)
+            {
+                var f = w.AddFolder(at, name, "IPF.Imap");
+                if (hidden) f.Props.Set(P.AttrHidden, true);
+                w.AddMessage(f, Mail("em " + name));
+                foreach (var n in inside) Put(f, n);
+            }
+            w.Top.Name = "Root";
+            Put(w.AddFolder(w.AddFolder(w.Top, "Root - Public"), "IPM_SUBTREE"), "Avisos");
+            var box = w.AddFolder(w.Top, "Root - Mailbox");
+            Put(box, "Drizzle");
+            Put(w.AddFolder(box, "Shared Data"), "Equipe");
+            var top = w.AddFolder(box, "IPM_SUBTREE");
+            Put(top, "Inbox", false, "Projetos");
+            Put(top, "Recipient Cache", true, "Dentro");
+            w.Complete();
+        }
+        Ost4K.Convert(At("o.pst"), At("o.ost"));
+
+        using (var r = new PstReader(At("o.ost")))
+        {
+            Assert.Equal(["IPM_SUBTREE", "Inbox", "Projetos", "Pastas públicas", "Avisos", "Caixas compartilhadas", "Equipe"], r.Root.SelfAndDescendants().Select(f => f.Name));
+            Assert.Equal(["Recipient Cache", "Dentro", "Drizzle"], r.Outside.Select(f => f.Name));
+            Assert.Equal("o", r.DisplayName); // the file name
+
+            // The window passes the folders ticked in its tree, where the hidden ones do not appear.
+            var ticked = r.Root.SelfAndDescendants().Where(f => f.Name != "Avisos").Select(f => f.Id).ToHashSet();
+            var report = new PstToMbox(new()).Run(r, At("all"), ticked, true);
+            Assert.Equal(["Inbox", "Inbox / Projetos", "Caixas compartilhadas / Equipe", "Pastas ocultas / Recipient Cache", "Pastas ocultas / Dentro", "Pastas ocultas / Drizzle"], report.Folders.Where(f => f.Converted > 0).Select(f => f.Path));
+        }
+        var visible = Export(At("o.ost"), "out");
+        Assert.Equal(4, visible.Converted);
+        Assert.Contains("Recipient Cache, Dentro, Drizzle", Assert.Single(visible.Issues).Text);
+
+        Assert.True(Import("out", "back.pst").Success);
+        using var back = new PstReader(At("back.pst"));
+        Assert.All(back.Root.SelfAndDescendants().Skip(1), f => Assert.Equal("IPF.Note", f.ContainerClass)); // IPF.Imap only works in IMAP accounts
+    }
 }
 
 /// <summary>Rewrites the node layer of a small Unicode PST with 4096-byte pages and zlib blocks.</summary>
@@ -242,6 +303,8 @@ static class Ost4K
             }
             else
             {
+                // Like the genuine ones, it does not say which folder is the top: PidTagIpmSubTreeEntryId becomes another property.
+                if (data.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xE0, 0x35, 0x02, 0x01]) is >= 0 and var at) data[at]++;
                 NdbCrypt.Encode(data);
             }
             var packed = new MemoryStream();

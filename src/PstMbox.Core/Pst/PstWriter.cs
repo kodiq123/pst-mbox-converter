@@ -73,10 +73,11 @@ public sealed class PstWriter : IDisposable
         return _names[name] = (ushort)(0x8000 + _names.Count);
     }
 
-    public Folder AddFolder(Folder parent, string name, string? containerClass = "IPF.Note")
+    public Folder AddFolder(Folder parent, string name, string? containerClass = "IPF.Note", string? comment = null)
     {
         var f = new Folder { Nid = _nextFolder++ << 5 | Nid.TypeFolder, Parent = parent.Nid, Name = name };
         if (!string.IsNullOrEmpty(containerClass)) f.Props.Set(P.ContainerClass, containerClass);
+        if (!string.IsNullOrEmpty(comment)) f.Props.Set(P.Comment, comment);
         parent.Children.Add(f);
         return f;
     }
@@ -127,14 +128,14 @@ public sealed class PstWriter : IDisposable
                     var (bid, len) = _ndb.WriteData(s);
                     length = len;
                     if (len == 0) a.Props.Set(P.AttachData, Array.Empty<byte>());
-                    else if (a.IsOle) refs.Add((P.AttachData, PT.Object, asubs.Add(bid), (uint)len));
+                    else if (a.IsOle) refs.Add((P.AttachData, PT.Object, asubs.Add(bid, 0, Nid.TypeStorage), (uint)len));
                     else refs.Add((P.AttachData, PT.Binary, asubs.Add(bid), 0));
                 }
                 if (!a.Props.Has(P.AttachMethod)) a.Props.Set(P.AttachMethod, a.Embedded != null ? 5 : a.IsOle ? 6 : 1);
                 if (!a.Props.Has(P.RenderingPosition)) a.Props.Set(P.RenderingPosition, -1);
-                // Same arithmetic as Outlook: the bytes of every property, this one included.
+                // Same arithmetic as Outlook: the bytes of every property, this one included, with booleans taking one.
                 a.Props.Set(P.AttachSize, 0);
-                length += a.Props.Items.Where(i => i.Key != P.AttachData).Sum(i => (long)i.Value.Data.Length);
+                length += a.Props.Items.Where(i => i.Key != P.AttachData).Sum(i => i.Value.Type == PT.Boolean ? 1L : i.Value.Data.Length);
                 a.Props.Set(P.AttachSize, (int)Math.Min(int.MaxValue, length));
                 ulong data = _ltp.WriteProps(a.Props, asubs, refs);
                 subs.List.Add(new(nid, data, _ndb.WriteSubNodes(asubs.List), 0));

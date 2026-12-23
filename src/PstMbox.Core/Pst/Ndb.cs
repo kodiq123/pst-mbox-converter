@@ -22,31 +22,41 @@ internal static class Nid
     public const uint AttachmentTable = 0x671, RecipientTable = 0x692;
     public const int TypeFolder = 2, TypeSearchFolder = 3, TypeMessage = 4, TypeAttachment = 5, TypeAssocMessage = 8,
         TypeHierarchy = 0xD, TypeContents = 0xE, TypeAssocContents = 0xF, TypeLtp = 0x1F;
+    /// <summary>Undocumented: Outlook only opens an OLE object whose storage sits in a node of this type.</summary>
+    public const int TypeStorage = 9;
     public static int Type(uint nid) => (int)(nid & 0x1F);
     public static uint WithType(uint nid, int type) => (nid & ~0x1Fu) | (uint)type;
 }
 
 internal static class NdbCrypt
 {
-    static readonly uint[] CrcTable = BuildCrc();
+    static readonly uint[][] CrcTables = BuildCrc();
 
-    static uint[] BuildCrc()
+    static uint[][] BuildCrc()
     {
-        var t = new uint[256];
+        var t = new uint[8][];
+        t[0] = new uint[256];
         for (uint i = 0; i < 256; i++)
         {
             uint c = i;
             for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
-            t[i] = c;
+            t[0][i] = c;
         }
+        for (int k = 1; k < 8; k++) t[k] = Array.ConvertAll(t[k - 1], c => t[0][(byte)c] ^ (c >> 8));
         return t;
     }
 
-    /// <summary>CRC-32 as used by PST: zero seed and no final inversion.</summary>
+    /// <summary>CRC-32 as used by PST: zero seed and no final inversion. Takes eight bytes at a time.</summary>
     public static uint Crc(ReadOnlySpan<byte> data)
     {
+        uint[] t0 = CrcTables[0], t1 = CrcTables[1], t2 = CrcTables[2], t3 = CrcTables[3], t4 = CrcTables[4], t5 = CrcTables[5], t6 = CrcTables[6], t7 = CrcTables[7];
         uint c = 0;
-        foreach (var b in data) c = CrcTable[(byte)(c ^ b)] ^ (c >> 8);
+        for (; data.Length >= 8; data = data[8..])
+        {
+            uint a = BinaryPrimitives.ReadUInt32LittleEndian(data) ^ c, b = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+            c = t7[(byte)a] ^ t6[(byte)(a >> 8)] ^ t5[(byte)(a >> 16)] ^ t4[a >> 24] ^ t3[(byte)b] ^ t2[(byte)(b >> 8)] ^ t1[(byte)(b >> 16)] ^ t0[b >> 24];
+        }
+        foreach (var x in data) c = t0[(byte)(c ^ x)] ^ (c >> 8);
         return c;
     }
 
@@ -163,9 +173,42 @@ internal sealed class NdbFile : IDisposable
         return p;
     }
 
+    // An item is many small blocks that usually sit close together: windows save most of the trips to the disk.
+    const int WindowBits = 16, WindowSize = 1 << WindowBits;
+    readonly (long Index, byte[]? Data)[] _windows = new (long, byte[]?)[32];
+    readonly Lock _windowGate = new();
+
     void ReadExact(Span<byte> buffer, long offset)
     {
         if (offset < 0 || offset > FileLength - buffer.Length) throw new PstException("Fim de arquivo inesperado: o PST/OST está truncado ou danificado.");
+        lock (_windowGate)
+        {
+            while (buffer.Length > 0 && Window(offset >> WindowBits) is { } window)
+            {
+                int at = (int)(offset & (WindowSize - 1)), n = Math.Min(buffer.Length, WindowSize - at);
+                window.AsSpan(at, n).CopyTo(buffer);
+                buffer = buffer[n..];
+                offset += n;
+            }
+        }
+        if (buffer.Length > 0) ReadFile(buffer, offset);
+    }
+
+    /// <summary>Null when the window cannot be read whole; a bad sector must only cost the blocks that sit on it.</summary>
+    byte[]? Window(long index)
+    {
+        ref var slot = ref _windows[index % _windows.Length];
+        if (slot.Data != null && slot.Index == index) return slot.Data;
+        var data = slot.Data ?? new byte[WindowSize];
+        slot = default;
+        try { ReadFile(data.AsSpan(0, (int)Math.Min(WindowSize, FileLength - (index << WindowBits))), index << WindowBits); }
+        catch (Exception e) when (e is IOException or PstException) { return null; }
+        slot = (index, data);
+        return data;
+    }
+
+    void ReadFile(Span<byte> buffer, long offset)
+    {
         while (buffer.Length > 0)
         {
             int n = RandomAccess.Read(_file, buffer, offset);

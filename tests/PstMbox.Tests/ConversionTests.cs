@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using MimeKit;
 using PstMbox.Conversion;
 using PstMbox.Mapi;
@@ -85,7 +86,7 @@ public class ConversionTests : TempTest
             Assert.Equal("em " + n, r.ReadMessage(top[n].Messages.Single()).Subject);
             Assert.Equal("sub de " + n, r.ReadMessage(top[n].Children.Single().Messages.Single()).Subject);
         }
-        Assert.True(top["Itens Excluídos"].IsWastebasket);
+        Assert.Equal(Trash(r), top["Itens Excluídos"].Id);
         Assert.Single(top["Itens Excluídos"].Messages);
     }
 
@@ -124,6 +125,44 @@ public class ConversionTests : TempTest
         }
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(mbox, "(?m)^Subject:"));
         Assert.DoesNotContain("X-PstMbox", got.Props.GetString(P.TransportHeaders));
+    }
+
+    [Fact]
+    public void Exchange_recipients_keep_their_address_book_entry()
+    {
+        const string dn = "/o=Empresa/ou=Grupo/cn=Recipients/cn=ana";
+        byte[] entry = [0, 0, 0, 0, 0xDC, 0xA7, 0x40, 0xC8, 0xC0, 0x42, 0x10, 0x1A, 0xB4, 0xB9, 0x08, 0x00, 0x2B, 0x2F, 0xE1, 0x82, 1, 0, 0, 0, 0, 0, 0, 0, .. Encoding.ASCII.GetBytes(dn), 0];
+        var m = Mail("interno");
+        foreach (var smtp in (string?[])["ana@example.com", null])
+        {
+            var r = To("Ana", dn);
+            r.Set(P.AddrType, "EX");
+            r.Set(P.EntryId, entry);
+            r.Set(P.RecordKey, entry);
+            r.Set(P.SmtpAddress, smtp);
+            m.Recipients.Add(r);
+        }
+        var back = RoundTrip(m, out var mbox);
+        Assert.Contains("Ana <ana@example.com>", mbox);
+        Assert.Contains("<IMCEAEX-_o+3DEmpresa_ou+3DGrupo_cn+3DRecipients_cn+3Dana@exchange.invalid>", mbox);
+        Assert.All(back.Recipients, r => Assert.Equal((dn, "EX"), (r.GetString(P.EmailAddress), r.GetString(P.AddrType))));
+        Assert.All(back.Recipients, r => Assert.Equal(entry, r.GetBinary(P.EntryId)));
+        Assert.All(back.Recipients, r => Assert.Equal(entry, r.GetBinary(P.RecordKey)));
+    }
+
+    [Fact]
+    public void Recipients_do_not_depend_on_how_the_header_is_understood()
+    {
+        // Seen in a real file: the address header is broken and the recipient table does not match it.
+        var m = Mail("quebrado");
+        m.Props.Set(P.TransportHeaders, "From: Ana <ana@example.com>\r\nTo: Watson, Kimberly\r\n\t</O=EMPRESA/CN=Kwatson>\r\nSubject: quebrado\r\n\r\n");
+        foreach (var name in (string[])["Watson", "Kimberly", "Outro"]) m.Recipients.Add(To(name, name.ToLowerInvariant() + "@example.com"));
+        Assert.Equal(["Watson", "Kimberly", "Outro"], RoundTrip(m, out var mbox).Recipients.Select(r => r.GetString(P.DisplayName)!));
+
+        // Refolded by another program: still the same people. Addressed to somebody else: not anymore.
+        string raw = mbox[(mbox.IndexOf('\n') + 1)..];
+        Assert.Equal(3, MimeToMapi.Convert(Encoding.UTF8.GetBytes(raw.Replace("Watson, Kimberly\r\n\t<", "Watson,\r\n Kimberly <"))).Recipients.Count);
+        Assert.Equal("Rui", Assert.Single(MimeToMapi.Convert(Encoding.UTF8.GetBytes(raw.Replace("To: Watson, Kimberly\r\n\t</O=EMPRESA/CN=Kwatson>", "To: Rui <rui@example.com>"))).Recipients).GetString(P.DisplayName));
     }
 
     [Fact]
@@ -219,6 +258,33 @@ public class ConversionTests : TempTest
     }
 
     [Fact]
+    public void Separator_quoting_does_not_depend_on_how_the_text_arrives()
+    {
+        string[] pieces = ["From ", ">From ", ">", "F", "Fro", "m ", " ", "a", "\r\n", "\r", "\n", new string('x', 70_000)];
+        for (int seed = 0; seed < 300; seed++)
+        {
+            var rnd = new Random(seed);
+            var text = string.Concat(Enumerable.Range(0, rnd.Next(60)).Select(_ => pieces[rnd.Next(rnd.Next(20) == 0 ? 12 : 11)]));
+            var output = new MemoryStream();
+            using (var w = new MboxWriter(output))
+                w.Add(When, MozFlags.None, [], s =>
+                {
+                    var data = Encoding.ASCII.GetBytes(text).AsSpan();
+                    while (data.Length > 0)
+                    {
+                        int n = Math.Min(data.Length, rnd.Next(4) == 0 ? rnd.Next(1, 100_000) : rnd.Next(1, 9));
+                        s.Write(data[..n]);
+                        data = data[n..];
+                    }
+                });
+            var lines = Regex.Split(text, "\r\n|\r|\n");
+            if (lines[^1] == "") lines = lines[..^1];
+            var expected = string.Concat(lines.Select(l => (Regex.IsMatch(l, "^>*From ") ? ">" : "") + l + "\r\n")) + "\r\n";
+            Assert.Equal(expected, Encoding.ASCII.GetString(output.ToArray()).Split("\r\n", 5)[4]);
+        }
+    }
+
+    [Fact]
     public void Mbox_with_every_separator_style()
     {
         Mbox("in/Inbox", """
@@ -252,7 +318,7 @@ public class ConversionTests : TempTest
             """.Replace("From: isto é texto\r\nFrom ", "From: isto é texto\r\n\r\nFrom ").Replace("From: isto é texto\nFrom ", "From: isto é texto\n\nFrom "));
         var report = Import("in", "a.pst");
         Assert.True(report.Success);
-        Assert.Contains("1 mensagens já excluídas", report.Folders.Single().Note);
+        Assert.Contains("1 mensagem já excluída no", report.Folders.Single().Note);
         using var r = new PstReader(At("a.pst"));
         var ms = r.Root.SelfAndDescendants().Single(f => f.Name == "Inbox").Messages.ConvertAll(r.ReadMessage);
         Assert.Equal(["um", "dois", "tres"], ms.Select(m => m.Subject));
@@ -344,17 +410,63 @@ public class ConversionTests : TempTest
         Assert.True(new FileInfo(Path.Combine(At("out"), "s.sbd", "B.sbd", "C")).Length > 0);
     }
 
-    [Fact]
-    public void Finds_thunderbird_profiles_and_a_moved_local_folders()
+    /// <summary>The samples were written by Microsoft's own PST provider and hold every kind of item.</summary>
+    [Theory]
+    [InlineData("provider-unicode.pst", PstFormat.Unicode)]
+    [InlineData("provider-ansi.pst", PstFormat.Ansi)] // Outlook 97 to 2002
+    public void Genuine_items_of_every_kind_keep_all_their_properties(string sample, PstFormat format)
     {
-        var root = At("tb");
-        var profile = Directory.CreateDirectory(Path.Combine(root, "Profiles", "abc.default-release")).FullName;
-        var moved = Directory.CreateDirectory(Path.Combine(root, "Correio á")).FullName;
-        System.IO.File.WriteAllText(Path.Combine(root, "profiles.ini"), "[Install1]\r\nDefault=x\r\n\r\n[Profile0]\r\nName=padrão\r\nIsRelative=1\r\nPath=Profiles/abc.default-release\r\n\r\n[Profile1]\r\nName=gone\r\nIsRelative=1\r\nPath=Profiles/none\r\n");
-        var p = Assert.Single(ThunderbirdProfile.Find([root]));
-        Assert.Equal("padrão", p.Name);
-        Assert.Equal(Path.Combine(profile, "Mail", "Local Folders"), p.LocalFolders);
-        System.IO.File.WriteAllText(Path.Combine(profile, "prefs.js"), "user_pref(\"mail.server.server2.type\", \"none\");\nuser_pref(\"mail.server.server2.directory\", \"" + moved.Replace("\\", "\\\\") + "\");\n");
-        Assert.Equal(moved, p.LocalFolders);
+        using (var r = new PstReader(Sample(sample))) { Assert.Equal(format, r.Format); Assert.Empty(r.Warnings); }
+        Assert.True(Export(At(sample), "out").Success);
+        Assert.True(Import("out", "back.pst").Success);
+        Dictionary<string, PropBag> before = Everything(At(sample)), after = Everything(At("back.pst"));
+        int[] computed = [P.MessageSize, P.AttachSize, P.LtpRowId, P.LtpRowVer, 0x6635, 0x6636]; // sizes, row numbers and hidden item counts of each file
+        var changed = from item in before
+                      from p in item.Value.Items
+                      where p.Key.Name != null || !computed.Contains(p.Key.Id)
+                      where !(after.TryGetValue(item.Key, out var x) && x.Items.TryGetValue(p.Key, out var v) && v.Type == p.Value.Type && v.Data.AsSpan().SequenceEqual(p.Value.Data))
+                      select $"{p.Key.Name?.Lid ?? p.Key.Id:X4} {item.Key}";
+        Assert.Equal(
+        [
+            "1009 /Correio/RTF com HTML dentro#0", // replaced by the HTML it carried
+            "3001 /", // name of the invisible top folder
+            "3705 /Correio/Anexos especiais#0 > attachment 1", // a link: becomes a text file with the address
+            "370D /Correio/Anexos especiais#0 > attachment 1",
+            "851C /Correio/RE: Propriedades#0", // reminder sound (CVE-2023-23397)
+            "851F /Correio/RE: Propriedades#0"
+        ], changed.Order(StringComparer.Ordinal));
+
+        // Outlook only opens an OLE object whose storage sits in this kind of node.
+        using var back = new PstReader(At("back.pst"));
+        Assert.Contains(back.Ndb.Nodes.Values, Storage);
+        bool Storage(NodeRef n) => Nid.Type(n.Nid) == Nid.TypeStorage || back.Ndb.SubNodes(n.SubBid).Values.Any(Storage);
+    }
+
+    static Dictionary<string, PropBag> Everything(string pst)
+    {
+        using var r = new PstReader(pst);
+        var all = new Dictionary<string, PropBag>();
+        Folder(r.Root, "");
+        return all;
+
+        void Folder(PstFolder f, string at)
+        {
+            all[at + "/"] = f.Props;
+            foreach (var same in f.Messages.Select(r.ReadMessage).GroupBy(m => m.Subject))
+                foreach (var (i, m) in same.Index()) Item(m, $"{at}/{same.Key}#{i}");
+            foreach (var c in f.Children) Folder(c, at + "/" + c.Name);
+        }
+
+        void Item(MapiMessage m, string at)
+        {
+            all[at] = m.Props;
+            foreach (var (i, x) in m.Recipients.Index()) all[$"{at} > recipient {i}"] = x;
+            foreach (var (i, x) in m.Attachments.Index())
+            {
+                all[$"{at} > attachment {i}"] = x.Props;
+                if (x.Open != null) x.Props.Set(P.AttachData, Bytes(x));
+                if (x.Embedded != null) Item(x.Embedded, $"{at} > message {i}");
+            }
+        }
     }
 }

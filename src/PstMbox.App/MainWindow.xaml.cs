@@ -8,6 +8,7 @@ using Microsoft.Win32;
 using PstMbox.Conversion;
 using PstMbox.Mbox;
 using PstMbox.Pst;
+using static PstMbox.Conversion.Words;
 
 namespace PstMbox.App;
 
@@ -43,7 +44,6 @@ public partial class MainWindow : Window
     bool Busy => _cancel != null || _loading;
 
     static bool IsOutlookFile(string path) => Path.GetExtension(path).ToLowerInvariant() is ".pst" or ".ost";
-    static string Count(int n, string one, string many) => $"{n:N0} {(n == 1 ? one : many)}";
 
     void OnDirection(object sender, RoutedEventArgs e) { if (IsInitialized) ResetSource(); }
 
@@ -107,7 +107,7 @@ public partial class MainWindow : Window
             {
                 // Underscores would otherwise turn into access keys.
                 var item = new MenuItem { Header = $"{name}  ({p.Name})".Replace("_", "__") };
-                item.Click += async (_, _) => await Load(path);
+                item.Click += async (_, _) => await Load(path, name);
                 menu.Items.Add(item);
             }
         if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = "Nenhuma conta com mensagens no disco", IsEnabled = false });
@@ -132,7 +132,7 @@ public partial class MainWindow : Window
         await Load(path);
     }
 
-    async Task Load(string path)
+    async Task Load(string path, string? account = null)
     {
         bool outlook = OutlookSource;
         ResetSource();
@@ -146,7 +146,7 @@ public partial class MainWindow : Window
             if (root.All().Skip(1).FirstOrDefault() == null) throw new InvalidDataException(outlook ? "O arquivo não contém pastas." : "Não encontrei arquivos MBOX nesse local.");
             _root = root;
             _source = path;
-            _displayName = name;
+            _displayName = name = account ?? name;
             Tree.ItemsSource = root.Name == "" ? root.Children : new[] { root };
             Tree.Visibility = Visibility.Visible;
             TreeHint.Visibility = Visibility.Collapsed;
@@ -174,7 +174,7 @@ public partial class MainWindow : Window
         using var reader = new PstReader(path);
         FolderNode Node(PstFolder f, FolderNode? parent)
         {
-            var n = new FolderNode(f.Name, Count(f.Messages.Count, "item", "itens"), f.Id, parent);
+            var n = new FolderNode(parent == null ? reader.DisplayName : f.Name, Count(f.Messages.Count, "item", "itens"), f.Id, parent);
             foreach (var c in f.Children) n.Children.Add(Node(c, n));
             return n;
         }
@@ -185,7 +185,9 @@ public partial class MainWindow : Window
     {
         FolderNode Node(MailFolder f, FolderNode? parent)
         {
-            var n = new FolderNode(f.Name, f.MessageFiles.Count > 0 ? Count(f.MessageFiles.Count, "mensagem", "mensagens") : f.File == null ? "" : Size(f.Size), f, parent);
+            var n = new FolderNode(f.Name, f.MessageFiles.Count > 0 ? Count(f.MessageFiles.Count, "mensagem", "mensagens")
+                : f.OnServerOnly > 0 ? Count(f.OnServerOnly, "mensagem só no servidor", "mensagens só no servidor")
+                : f.File == null ? "" : Size(f.Size), f, parent);
             foreach (var c in f.Children) n.Children.Add(Node(c, n));
             return n;
         }
@@ -245,6 +247,8 @@ public partial class MainWindow : Window
             {
                 if (!target.EndsWith(".pst", StringComparison.OrdinalIgnoreCase)) TargetBox.Text = target += ".pst";
                 if (File.Exists(target)) { Warn("Já existe um arquivo com esse nome. Escolha outro nome para não perder o conteúdo atual."); return; }
+                if (root.All().Any(n => ((MailFolder)n.Source).Index != null) && ThunderbirdProfile.IsRunning
+                    && MessageBox.Show(this, "O Thunderbird está aberto. O que foi lido, marcado ou excluído há pouco pode ainda não estar gravado no disco e ficar diferente no Outlook.\n\nO ideal é fechá-lo antes. Converter mesmo assim?", Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             }
         }
 
@@ -304,10 +308,10 @@ public partial class MainWindow : Window
     void ShowResult(ConversionReport r)
     {
         int warnings = r.Issues.Count(i => i.Level != Severity.Info) + r.SuppressedIssues;
-        var text = $"{r.Converted:N0} de {Count(r.SourceCount, "item convertido", "itens convertidos")} em {r.Elapsed:hh\\:mm\\:ss}.";
+        var text = $"{r.Converted:N0} de {Count(r.SourceCount, "item convertido", "itens convertidos")} em {Duration(r.Elapsed)}.";
         if (r.Folders.Any(f => f.Verified >= 0) && !r.VerificationFailed) text += " As contagens foram conferidas no arquivo gerado.";
         if (warnings > 0) text += $" {Count(warnings, "ocorrência está descrita", "ocorrências estão descritas")} no relatório.";
-        ShowMessage(r.Success ? "Conversão concluída sem perdas" : "Conversão concluída com pendências", text);
+        ShowMessage(r.Headline, text);
         OpenReport.Visibility = r.ReportFile != null ? Visibility.Visible : Visibility.Collapsed;
         OpenTarget.Visibility = Visibility.Visible;
     }

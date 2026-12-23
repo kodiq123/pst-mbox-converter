@@ -67,8 +67,13 @@ internal sealed class HeapBuilder(byte clientSig)
         List<(byte[] Key, uint Hid)> Leaves(List<byte[]> items)
         {
             var result = new List<(byte[], uint)>();
-            foreach (var chunk in items.Chunk(MaxItem / items[0].Length))
-                result.Add((chunk[0], Add(chunk.SelectMany(b => b).ToArray())));
+            int size = items[0].Length;
+            foreach (var chunk in items.Chunk(MaxItem / size))
+            {
+                var data = new byte[chunk.Length * size];
+                for (int i = 0; i < chunk.Length; i++) chunk[i].CopyTo(data, i * size);
+                result.Add((chunk[0], Add(data)));
+            }
             return result;
         }
     }

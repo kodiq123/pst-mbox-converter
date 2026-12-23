@@ -70,7 +70,7 @@
             <WrapPanel Margin="0,12,0,0">
                 <CheckBox x:Name="KeepProps" IsChecked="True" Margin="0,0,24,0" Content="Preservar propriedades do Outlook" ToolTip="Guarda categorias, lembretes e campos de contatos e agenda em cabeçalhos privados. Ao converter de volta para PST, tudo é restaurado." />
                 <CheckBox x:Name="ExportPim" IsChecked="True" Margin="0,0,24,0" Content="Gerar também contatos (.vcf) e agenda (.ics)" />
-                <CheckBox x:Name="Hidden" Margin="0,0,24,0" Content="Incluir pastas ocultas" ToolTip="Pastas internas que o Outlook não mostra, como itens recuperáveis e problemas de sincronização." />
+                <CheckBox x:Name="Hidden" Margin="0,0,24,0" Content="Incluir pastas ocultas" ToolTip="Pastas internas que o Outlook não mostra, como itens recuperáveis e caches de contatos." />
                 <CheckBox x:Name="Deleted" Margin="0,0,24,0" Content="Incluir mensagens excluídas não compactadas" ToolTip="Mensagens apagadas no Thunderbird que ainda estão fisicamente no arquivo." />
                 <CheckBox x:Name="Verify" IsChecked="True" Content="Conferir o resultado" ToolTip="Relê o arquivo gerado e compara as contagens pasta por pasta." />
             </WrapPanel>

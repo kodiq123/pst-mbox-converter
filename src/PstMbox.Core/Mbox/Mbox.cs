@@ -7,7 +7,7 @@ namespace PstMbox.Mbox;
 [Flags]
 public enum MozFlags : uint
 {
-    None = 0, Read = 1, Replied = 2, Starred = 4, Expunged = 8, Forwarded = 0x1000, New = 0x10000, Attachment = 0x10000000
+    None = 0, Read = 1, Replied = 2, Starred = 4, Expunged = 8, Offline = 0x80, Forwarded = 0x1000, New = 0x10000, Attachment = 0x10000000
 }
 
 /// <summary>Writes messages in the mbox variant used by Thunderbird (mboxrd quoting, CRLF, status headers).</summary>
@@ -48,6 +48,14 @@ public sealed class MboxWriter(Stream output) : IDisposable
             _buffer[_n++] = b;
         }
 
+        void Put(ReadOnlySpan<byte> data)
+        {
+            if (data.Length > _buffer.Length - _n) Drain();
+            if (data.Length > _buffer.Length) { inner.Write(data); return; }
+            data.CopyTo(_buffer.AsSpan(_n));
+            _n += data.Length;
+        }
+
         void Drain() { inner.Write(_buffer, 0, _n); _n = 0; }
 
         void Release()
@@ -68,18 +76,29 @@ public sealed class MboxWriter(Stream output) : IDisposable
 
         public override void Write(ReadOnlySpan<byte> data)
         {
-            foreach (var b in data)
+            while (data.Length > 0)
             {
+                byte b = data[0];
                 if (_cr)
                 {
                     _cr = false;
                     EndLine();
-                    if (b == '\n') continue;
+                    if (b == '\n') { data = data[1..]; continue; }
                 }
-                if (b == '\r') { _cr = true; continue; }
-                if (b == '\n') { EndLine(); continue; }
+                if (b == '\r') { _cr = true; data = data[1..]; continue; }
+                if (b == '\n') { EndLine(); data = data[1..]; continue; }
                 _lineEmpty = false;
-                if (!_probing) { Put(b); continue; }
+                if (_start.Count == 0 && b is not ((byte)'F' or (byte)'>')) _probing = false;
+                if (!_probing)
+                {
+                    // Nothing left to decide about this line: copy the rest of it at once.
+                    int end = data.IndexOfAny((byte)'\r', (byte)'\n');
+                    if (end < 0) end = data.Length;
+                    Put(data[..end]);
+                    data = data[end..];
+                    continue;
+                }
+                data = data[1..];
                 _start.Add(b);
                 int quotes = 0;
                 while (quotes < _start.Count && _start[quotes] == '>') quotes++;
@@ -130,22 +149,26 @@ public static class MboxReader
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
+    /// <summary>Each message with the position of its separator line.</summary>
     /// <param name="progress">Receives the byte position in the file.</param>
-    public static IEnumerable<byte[]> Read(string path, Action<long>? progress = null)
+    public static IEnumerable<(long Position, byte[] Raw)> Read(string path, Action<long>? progress = null)
     {
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, FileOptions.SequentialScan);
         var lines = new LineReader(f);
         var current = new MemoryStream();
         bool inMessage = false, blankBefore = true;
+        long start = 0, at = 0;
         byte[]? line = lines.Next();
         if (line != null && line.AsSpan().StartsWith("\uFEFF"u8)) line = line[3..];
         while (line != null)
         {
+            long nextAt = lines.Position;
             var next = lines.Next();
             if (IsSeparator(line, blankBefore || !inMessage, next))
             {
-                if (inMessage) { yield return Take(current); current = new MemoryStream(); }
+                if (inMessage) { yield return (start, Take(current)); current = new MemoryStream(); }
                 inMessage = true;
+                start = at;
                 blankBefore = false;
                 progress?.Invoke(f.Position);
             }
@@ -163,8 +186,9 @@ public static class MboxReader
                 blankBefore = IsBlank(line);
             }
             line = next;
+            at = nextAt;
         }
-        if (inMessage && current.Length > 0) yield return Take(current);
+        if (inMessage && current.Length > 0) yield return (start, Take(current));
     }
 
     /// <summary>Drops the blank line that belongs to the mbox format, not to the message.</summary>
@@ -186,7 +210,7 @@ public static class MboxReader
         // "sender Mon Jan  1 00:00:00 2024", with or without a zone
         for (int i = rest.IndexOf(':'); i > 0; i = rest.IndexOf(':', i + 1))
             if (i + 2 < rest.Length && char.IsAsciiDigit(rest[i - 1]) && char.IsAsciiDigit(rest[i + 1]) && char.IsAsciiDigit(rest[i + 2])) { dated = true; break; }
-        if (!dated && !(afterBlank && (rest == "" || rest == "-" || rest.StartsWith("- ")))) return false;
+        if (!dated && !(afterBlank && (rest == "" || rest == "-" || rest.StartsWith("- ", StringComparison.Ordinal)))) return false;
         // Whatever follows must be a header, or the end of the file / an empty message.
         if (next.Length == 0) return true;
         if (IsBlank(next)) return afterBlank;
@@ -202,7 +226,17 @@ public static class MboxReader
         readonly byte[] _buf = new byte[1 << 18];
         int _at, _len;
 
+        /// <summary>Position after the last line returned.</summary>
+        public long Position { get; private set; }
+
         public byte[]? Next()
+        {
+            var line = Read();
+            Position += line?.Length ?? 0;
+            return line;
+        }
+
+        byte[]? Read()
         {
             MemoryStream? spill = null;
             while (true)

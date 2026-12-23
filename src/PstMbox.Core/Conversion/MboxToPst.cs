@@ -1,3 +1,4 @@
+using System.Globalization;
 using PstMbox.Mapi;
 using PstMbox.Mbox;
 using PstMbox.Mime;
@@ -64,7 +65,9 @@ public sealed class MboxToPst(ConversionOptions options, IProgress<Progress>? pr
     void Walk(MailFolder f, PstWriter pst, PstWriter.Folder parent, HashSet<string> siblings, string path, PstWriter.Folder? existing, Func<MailFolder, bool> wanted, List<(PstWriter.Folder, FolderResult)> written)
     {
         if (!f.SelfAndDescendants().Any(wanted)) return;
-        var target = existing ?? pst.AddFolder(parent, MailTree.Unique(f.Name, siblings), f.ContainerClass ?? "IPF.Note");
+        // "IPF.Imap" comes from the OST of an IMAP account; in a PST, Outlook treats such folders as broken.
+        var target = existing ?? pst.AddFolder(parent, MailTree.Unique(f.Name, siblings), f.ContainerClass is null or "IPF.Imap" ? "IPF.Note" : f.ContainerClass, f.Comment);
+        if (existing != null && !string.IsNullOrEmpty(f.Comment)) existing.Props.Set(P.Comment, f.Comment);
         path = path == "" ? f.Name : path + " / " + f.Name;
         if (parent == pst.Top && pst.Inbox == null && InboxNames.Contains(f.Name)) pst.Inbox = target;
         if (wanted(f)) Import(f, pst, target, path, written);
@@ -79,16 +82,17 @@ public sealed class MboxToPst(ConversionOptions options, IProgress<Progress>? pr
         written.Add((target, result));
         int deleted = 0;
         long basis = _bytesDone;
-        void Add(byte[] raw, DateTime? fallback)
+        var index = f.Index == null ? null : FolderIndex.Load(f.Index, f.File);
+        void Add(byte[] raw, DateTime? fallback, FolderIndex.Message? state)
         {
             _cancel.ThrowIfCancellationRequested();
             if (_done++ % 25 == 0) progress?.Report(new("Convertendo", path, (int)(_bytesDone * 1000 / _bytesTotal), 1000));
-            if (!options.IncludeDeleted && MimeToMapi.ReadFlags(raw).HasFlag(MozFlags.Expunged)) { deleted++; return; }
+            if (!options.IncludeDeleted && state == null && MimeToMapi.ReadFlags(raw).HasFlag(MozFlags.Expunged)) { deleted++; return; }
             result.Source++;
             string subject = "";
             try
             {
-                var m = MimeToMapi.Convert(raw, fallback);
+                var m = MimeToMapi.Convert(raw, fallback, state: state);
                 subject = m.Subject;
                 foreach (var w in m.Warnings) _report.Add(Severity.Warning, $"{path} — \"{subject}\": {w}");
                 pst.AddMessage(target, m);
@@ -101,16 +105,35 @@ public sealed class MboxToPst(ConversionOptions options, IProgress<Progress>? pr
         }
         if (f.File != null)
         {
-            foreach (var raw in MboxReader.Read(f.File, at => _bytesDone = basis + at)) Add(raw, null);
+            var leftovers = new HashSet<long>();
+            foreach (var (at, raw) in MboxReader.Read(f.File, at => _bytesDone = basis + at))
+            {
+                var state = index?.Find(at.ToString(CultureInfo.InvariantCulture), MimeToMapi.MessageId(raw));
+                if (state == null && !options.IncludeDeleted && index?.IsLeftover(at) == true) leftovers.Add(at);
+                else Add(raw, null, state);
+            }
+            if (leftovers.Count == 0 || !index!.Contradicted) deleted += leftovers.Count;
+            else
+            {
+                _report.Add(Severity.Warning, $"{path}: o índice do Thunderbird não confere com o arquivo, então nada foi descartado. {Words.Count(leftovers.Count, "mensagem que ele não lista também foi incluída", "mensagens que ele não lista também foram incluídas")}; pode haver repetidas ou já excluídas.");
+                foreach (var (at, raw) in MboxReader.Read(f.File)) if (leftovers.Contains(at)) Add(raw, null, null);
+            }
             _bytesDone = basis + f.Size;
         }
         foreach (var file in f.MessageFiles)
         {
             var raw = File.ReadAllBytes(file);
-            Add(raw, File.GetLastWriteTimeUtc(file));
+            Add(raw, File.GetLastWriteTimeUtc(file), index?.Find(Path.GetFileName(file), MimeToMapi.MessageId(raw)));
             _bytesDone += raw.Length;
         }
-        if (deleted > 0) result.Note = $"{deleted} mensagens já excluídas no Thunderbird (pasta não compactada) foram ignoradas.";
+        if (index?.Missing is > 0 and var away)
+        {
+            if (index.IsImap) _report.OnServerOnly += away;
+            _report.Add(Severity.Warning, index.IsImap
+                ? $"{path}: {Words.Count(away, "mensagem aparece no Thunderbird, mas está", "mensagens aparecem no Thunderbird, mas estão")} só no servidor. Para incluir tudo, baixe a pasta (Propriedades da pasta > Sincronização > Baixar agora), feche o Thunderbird e converta de novo."
+                : $"{path}: {Words.Count(away, "mensagem listada pelo Thunderbird não tem", "mensagens listadas pelo Thunderbird não têm")} mais arquivo no disco.");
+        }
+        if (deleted > 0) result.Note = Words.Count(deleted, "mensagem já excluída no Thunderbird (pasta não compactada) foi ignorada.", "mensagens já excluídas no Thunderbird (pasta não compactada) foram ignoradas.");
     }
 
     void Verify(string path, List<(PstWriter.Folder Folder, FolderResult Result)> written)

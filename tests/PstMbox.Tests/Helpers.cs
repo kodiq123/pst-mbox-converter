@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using PstMbox.Conversion;
 using PstMbox.Mapi;
@@ -61,6 +62,18 @@ public abstract class TempTest : IDisposable
         var ms = new MemoryStream();
         s.CopyTo(ms);
         return ms.ToArray();
+    }
+
+    /// <summary>Folder the file declares as its trash.</summary>
+    protected static uint Trash(PstReader r) => NdbFile.U32(r.Ltp.ReadProps(new Heap(r.Ndb, r.Ndb.Nodes[Nid.MessageStore]), []).GetBinary(P.IpmWastebasket)!, 20);
+
+    /// <summary>Unpacks one of the genuine files in the fixtures folder.</summary>
+    protected string Sample(string name)
+    {
+        using var gz = new GZipStream(System.IO.File.OpenRead(Path.Combine(AppContext.BaseDirectory, "fixtures", name + ".gz")), CompressionMode.Decompress);
+        using var f = System.IO.File.Create(At(name));
+        gz.CopyTo(f);
+        return At(name);
     }
 
     protected string WritePst(string name, params (string Folder, MapiMessage Message)[] items)

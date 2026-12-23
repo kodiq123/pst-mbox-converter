@@ -3,36 +3,42 @@ using System.Text.RegularExpressions;
 
 namespace PstMbox.Mbox;
 
-public sealed record ThunderbirdProfile(string Name, string Path)
+public sealed partial record ThunderbirdProfile(string Name, string Path)
 {
     /// <summary>Directory of the "Local Folders" account, honoring a custom location.</summary>
-    public string LocalFolders
+    public string LocalFolders => Servers().FirstOrDefault(s => s.Type == "none").Path ?? System.IO.Path.Combine(Path, "Mail", "Local Folders");
+
+    /// <summary>Accounts with mail on disk, by the name shown in Thunderbird.</summary>
+    public IEnumerable<(string Name, string Path)> Accounts()
     {
-        get
-        {
-            try
-            {
-                var prefs = System.IO.Path.Combine(Path, "prefs.js");
-                if (File.Exists(prefs))
-                {
-                    var text = File.ReadAllText(prefs);
-                    var server = Regex.Match(text, @"user_pref\(""mail\.server\.(server\d+)\.type"", ""none""\)");
-                    if (server.Success)
-                    {
-                        var dir = Regex.Match(text, $@"user_pref\(""mail\.server\.{server.Groups[1].Value}\.directory"", ""((?:\\.|[^""\\])*)""\)");
-                        if (dir.Success && Regex.Unescape(dir.Groups[1].Value) is var d && Directory.Exists(d)) return d;
-                    }
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
-            return System.IO.Path.Combine(Path, "Mail", "Local Folders");
-        }
+        var known = Servers().Where(s => s.Type != "nntp").Select(s => (s.Type == "none" ? "Pastas locais" : s.Name, s.Path)).ToList();
+        var unlisted = new[] { "Mail", "ImapMail" }.Select(d => System.IO.Path.Combine(Path, d)).Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories)
+            .Where(d => !known.Any(k => k.Path.Equals(d, StringComparison.OrdinalIgnoreCase)))
+            .Select(d => (System.IO.Path.GetFileName(d) is "Local Folders" ? "Pastas locais" : System.IO.Path.GetFileName(d), d));
+        return known.Concat(unlisted);
     }
 
-    /// <summary>Accounts with mail on disk.</summary>
-    public IEnumerable<(string Name, string Path)> Accounts() =>
-        new[] { "Mail", "ImapMail" }.Select(d => System.IO.Path.Combine(Path, d)).Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories)
-            .Select(d => (System.IO.Path.GetFileName(d) is "Local Folders" ? "Pastas locais" : System.IO.Path.GetFileName(d), d));
+    [GeneratedRegex(@"user_pref\(""mail\.server\.(server\d+)\.(type|name|directory|directory-rel)"", ""((?:\\.|[^""\\])*)""\)")]
+    private static partial Regex ServerPref();
+
+    /// <summary>Mail servers declared in prefs.js whose directory exists.</summary>
+    List<(string Type, string Name, string Path)> Servers()
+    {
+        var found = new List<(string, string, string)>();
+        string text;
+        try { text = File.ReadAllText(System.IO.Path.Combine(Path, "prefs.js")); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return found; }
+        foreach (var server in ServerPref().Matches(text).GroupBy(m => m.Groups[1].Value))
+        {
+            string? Get(string key) => server.LastOrDefault(m => m.Groups[2].Value == key)?.Groups[3].Value.Replace("\\\\", "\\").Replace("\\\"", "\"");
+            // The relative form stays right when the profile is copied from another computer.
+            const string profile = "[ProfD]";
+            string?[] places = [Get("directory-rel") is { } r && r.StartsWith(profile, StringComparison.Ordinal) ? System.IO.Path.GetFullPath(System.IO.Path.Combine(Path, r[profile.Length..])) : null, Get("directory")];
+            if (places.FirstOrDefault(d => d != null && Directory.Exists(d)) is { } dir && !found.Any(x => x.Item3.Equals(dir, StringComparison.OrdinalIgnoreCase)))
+                found.Add((Get("type") ?? "", Get("name") ?? System.IO.Path.GetFileName(dir), dir));
+        }
+        return found;
+    }
 
     public static bool IsRunning
     {
@@ -64,7 +70,7 @@ public sealed record ThunderbirdProfile(string Name, string Path)
         {
             var ini = System.IO.Path.Combine(root, "profiles.ini");
             if (!File.Exists(ini)) continue;
-            foreach (var section in Regex.Split(File.ReadAllText(ini), @"^(?=\[)", RegexOptions.Multiline).Where(s => s.StartsWith("[Profile")))
+            foreach (var section in Regex.Split(File.ReadAllText(ini), @"^(?=\[)", RegexOptions.Multiline).Where(s => s.StartsWith("[Profile", StringComparison.Ordinal)))
             {
                 string? Get(string k) => Regex.Match(section, $@"^{k}=(.*?)\r?$", RegexOptions.Multiline) is { Success: true } m ? m.Groups[1].Value : null;
                 if (Get("Path") is not { } p) continue;

@@ -16,7 +16,6 @@ public sealed class PstFolder
     public int Recovered { get; internal set; }
     /// <summary>Hidden configuration items (views, rules); never shown by mail programs.</summary>
     public int Hidden { get; internal set; }
-    public bool IsWastebasket { get; internal set; }
 
     public IEnumerable<PstFolder> SelfAndDescendants() => Children.SelectMany(c => c.SelfAndDescendants()).Prepend(this);
 }
@@ -33,10 +32,11 @@ public sealed class PstReader : IDisposable
 
     public string Path { get; }
     public PstFormat Format => _ndb.Format;
-    public string DisplayName { get; } = "";
-    /// <summary>Folder the user sees as the top of the mailbox.</summary>
+    /// <summary>Name of the mailbox as Outlook shows it, or of the file when it has none, as in every OST.</summary>
+    public string DisplayName { get; }
+    /// <summary>Folder the user sees as the top of the mailbox. Its own name is internal ("IPM_SUBTREE"); show <see cref="DisplayName"/>.</summary>
     public PstFolder Root { get; }
-    /// <summary>Folders outside the visible mailbox (search, sync state, recoverable items) that still hold messages.</summary>
+    /// <summary>Folders Outlook does not show (sync state, recoverable items, contact caches) that still hold messages.</summary>
     public List<PstFolder> Outside { get; } = [];
     public IReadOnlyList<string> Warnings => _ndb.Warnings;
     internal NdbFile Ndb => _ndb;
@@ -52,7 +52,7 @@ public sealed class PstReader : IDisposable
             _names = NameMap.Load(_ndb);
             _ltp = new LtpReader(_ndb, _names.Find, () => _ansi);
             var store = ReadStore();
-            DisplayName = store.GetString(P.DisplayName) ?? "";
+            DisplayName = store.GetString(P.DisplayName) is { Length: > 0 } s ? s : System.IO.Path.GetFileNameWithoutExtension(path);
             Root = BuildFolders(store);
         }
         catch { _ndb.Dispose(); throw; }
@@ -69,7 +69,6 @@ public sealed class PstReader : IDisposable
 
     PstFolder BuildFolders(PropBag store)
     {
-        uint trash = EntryNid(store.GetBinary(P.IpmWastebasket));
         var folders = new Dictionary<uint, PstFolder>();
         var parents = new Dictionary<uint, uint>();
         var messages = new Dictionary<uint, List<uint>>();
@@ -87,8 +86,7 @@ public sealed class PstReader : IDisposable
                         Id = n.Nid,
                         Name = bag.GetString(P.DisplayName) is { Length: > 0 } s ? s : n.Nid == Nid.RootFolder ? "" : $"Pasta {n.Nid:X}",
                         ContainerClass = bag.GetString(P.ContainerClass) ?? "",
-                        Props = bag,
-                        IsWastebasket = n.Nid == trash
+                        Props = bag
                     };
                     parents[n.Nid] = n.Parent;
                     break;
@@ -112,14 +110,33 @@ public sealed class PstReader : IDisposable
             if (p != id && folders.TryGetValue(p, out var parent)) parent.Children.Add(f);
             else orphans.Add(f);
         }
-        foreach (var f in folders.Values) SortByTable(f);
 
         var top = folders.GetValueOrDefault(Nid.RootFolder);
         var root = folders.GetValueOrDefault(EntryNid(store.GetBinary(P.IpmSubtree)));
         if (root == null || root == top)
-            root = top?.Children.FirstOrDefault(c => c.Name is "IPM_SUBTREE" or "Top of Personal Folders" or "Top of Outlook data file")
-                ?? top?.SelfAndDescendants().FirstOrDefault(c => c.Name == "IPM_SUBTREE") ?? top;
+        {
+            // An OST does not say which folder is the top, and has two candidates: "Root - Public/IPM_SUBTREE" and "Root - Mailbox/IPM_SUBTREE".
+            static int Size(PstFolder f) => f.SelfAndDescendants().Sum(x => x.Messages.Count + 1);
+            var trees = top?.SelfAndDescendants().Where(f => f.Name == "IPM_SUBTREE").ToList() ?? [];
+            PstFolder? Under(string parent) => trees.Find(t => folders.GetValueOrDefault(parents[t.Id])?.Name == parent);
+            root = top?.Children.FirstOrDefault(c => c.Name is "Top of Personal Folders" or "Top of Outlook data file") ?? Under("Root - Mailbox") ?? trees.MaxBy(Size) ?? top;
+            // Outlook shows public folders and other people's mailboxes too, only not inside this one.
+            Show(Under("Root - Public"), "Pastas públicas");
+            Show(top?.SelfAndDescendants().FirstOrDefault(f => f.Name == "Shared Data"), "Caixas compartilhadas");
+
+            void Show(PstFolder? f, string name)
+            {
+                if (f == null || root!.SelfAndDescendants().Contains(f) || !f.SelfAndDescendants().Any(x => x.Messages.Count > 0)) return;
+                var shown = new PstFolder { Id = f.Id, Name = name, ContainerClass = f.ContainerClass, Props = f.Props };
+                shown.Children.AddRange(f.Children);
+                shown.Messages.AddRange(f.Messages);
+                folders[f.Id] = shown;
+                folders[parents[f.Id]].Children.Remove(f);
+                root.Children.Add(shown);
+            }
+        }
         root ??= new PstFolder { Id = 0, Name = "" };
+        Outside.AddRange(TakeHidden(root));
 
         // Messages whose folder is gone are lost for Outlook, but still in the file.
         if (messages.Count > 0)
@@ -138,6 +155,14 @@ public sealed class PstReader : IDisposable
         return root;
     }
 
+    /// <summary>Removes what Outlook hides, with everything below, and returns the folders among it that hold messages.</summary>
+    static IEnumerable<PstFolder> TakeHidden(PstFolder f)
+    {
+        var hidden = f.Children.Where(c => c.Props.GetBool(P.AttrHidden) == true).ToList();
+        f.Children.RemoveAll(hidden.Contains);
+        return [.. hidden.SelectMany(h => h.SelfAndDescendants()).Where(h => h.Messages.Count > 0), .. f.Children.SelectMany(TakeHidden)];
+    }
+
     void Assign(PstFolder f, List<uint> ids)
     {
         HashSet<uint>? listed = null;
@@ -148,20 +173,6 @@ public sealed class PstReader : IDisposable
         catch (Exception ex) when (PstException.IsDamage(ex)) { _ndb.Warnings.Add($"Índice da pasta \"{f.Name}\" ilegível ({ex.Message}); os itens foram localizados diretamente."); }
         f.Messages.AddRange(ids);
         if (listed != null) f.Recovered = ids.Count(i => !listed.Contains(i));
-    }
-
-    /// <summary>Keeps the folder order stored in the file.</summary>
-    void SortByTable(PstFolder f)
-    {
-        if (f.Children.Count < 2 || !_ndb.Nodes.TryGetValue(Nid.WithType(f.Id, Nid.TypeHierarchy), out var t)) return;
-        try
-        {
-            var order = _ltp.RowIds(t).Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i);
-            var sorted = f.Children.OrderBy(c => order.GetValueOrDefault(c.Id, int.MaxValue)).ToList();
-            f.Children.Clear();
-            f.Children.AddRange(sorted);
-        }
-        catch (Exception ex) when (PstException.IsDamage(ex)) { /* order is cosmetic */ }
     }
 
     public MapiMessage ReadMessage(uint id)

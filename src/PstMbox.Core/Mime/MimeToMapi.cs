@@ -12,12 +12,22 @@ public static class MimeToMapi
 {
     static readonly ParserOptions Options = new() { CharsetEncoding = Encoding.UTF8, AddressParserComplianceMode = RfcComplianceMode.Loose, ParameterComplianceMode = RfcComplianceMode.Loose, Rfc2047ComplianceMode = RfcComplianceMode.Loose, MaxMimeDepth = 256 };
 
-    static MimeToMapi() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+    static readonly Encoding Western;
+    /// <summary>Strict decoders by charset label; building one per part is slow.</summary>
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Encoding> Charsets = new();
 
-    public static MozFlags ReadFlags(byte[] raw)
+    static MimeToMapi()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Western = Encoding.GetEncoding(1252);
+    }
+
+    public static MozFlags ReadFlags(byte[] raw) => ReadFlags(HeaderLines(raw));
+
+    static MozFlags ReadFlags(List<string> lines)
     {
         uint flags = 0;
-        foreach (var line in HeaderLines(raw))
+        foreach (var line in lines)
         {
             if (line.StartsWith("X-Mozilla-Status:", StringComparison.OrdinalIgnoreCase)) flags |= Hex(line[17..]) & 0xFFFF;
             else if (line.StartsWith("X-Mozilla-Status2:", StringComparison.OrdinalIgnoreCase)) flags |= Hex(line[18..]) & 0xFFFF0000;
@@ -25,6 +35,10 @@ public static class MimeToMapi
         return (MozFlags)flags;
         static uint Hex(string s) => uint.TryParse(s.Trim(), System.Globalization.NumberStyles.HexNumber, null, out var v) ? v : 0;
     }
+
+    /// <summary>Message-ID without the angle brackets.</summary>
+    public static string? MessageId(byte[] raw) =>
+        HeaderLines(raw).FirstOrDefault(l => l.StartsWith("Message-ID:", StringComparison.OrdinalIgnoreCase))?[11..].Trim().Trim('<', '>') is { Length: > 0 } id ? id : null;
 
     /// <summary>End of the header block (position of the body).</summary>
     static int BodyStart(ReadOnlySpan<byte> raw)
@@ -43,12 +57,12 @@ public static class MimeToMapi
     static string HeaderText(byte[] raw)
     {
         var head = raw.AsSpan(0, BodyStart(raw));
-        return System.Text.Unicode.Utf8.IsValid(head) ? Encoding.UTF8.GetString(head) : Encoding.GetEncoding(1252).GetString(head);
+        return System.Text.Unicode.Utf8.IsValid(head) ? Encoding.UTF8.GetString(head) : Western.GetString(head);
     }
 
     static List<string> HeaderLines(byte[] raw)
     {
-        var lines = new List<string>();
+        var lines = new List<string>(32);
         foreach (var l in HeaderText(raw).Split('\n'))
         {
             var s = l.TrimEnd('\r');
@@ -59,12 +73,13 @@ public static class MimeToMapi
         return lines;
     }
 
-    public static MapiMessage Convert(byte[] raw, DateTime? fallbackDate = null, bool nested = false)
+    /// <param name="state">Flags and tags from Thunderbird's index, which override the ones in the message.</param>
+    public static MapiMessage Convert(byte[] raw, DateTime? fallbackDate = null, bool nested = false, FolderIndex.Message? state = null)
     {
         MimeMessage mime;
         try { mime = MimeMessage.Load(Options, new MemoryStream(raw, false)); }
         catch (Exception e) when (e is FormatException or IOException or ArgumentException) { return Unparsable(raw, e.Message); }
-        try { return Build(raw, mime, fallbackDate, !nested); }
+        try { return Build(raw, mime, fallbackDate, !nested, state); }
         catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or NotSupportedException) { return Unparsable(raw, e.Message); }
     }
 
@@ -105,7 +120,7 @@ public static class MimeToMapi
         return stem.Length <= 8 && ext.Length <= 4 ? name : (stem.Length > 6 ? stem[..6] + "~1" : stem) + (ext.Length > 4 ? ext[..4] : ext);
     }
 
-    static MapiMessage Build(byte[] raw, MimeMessage mime, DateTime? fallbackDate, bool top)
+    static MapiMessage Build(byte[] raw, MimeMessage mime, DateTime? fallbackDate, bool top, FolderIndex.Message? state)
     {
         var m = new MapiMessage();
         var p = m.Props;
@@ -113,7 +128,7 @@ public static class MimeToMapi
         string? Own(string name) => lines.FirstOrDefault(l => l.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase))?[(name.Length + 1)..];
 
         p.Set(P.MessageClass, "IPM.Note");
-        var kept = lines.Where(l => !l.StartsWith("X-Mozilla-", StringComparison.OrdinalIgnoreCase) && !l.StartsWith("X-PstMbox-", StringComparison.OrdinalIgnoreCase) && !l.StartsWith(">From ") && !l.StartsWith("From ")).ToList();
+        var kept = lines.Where(l => !l.StartsWith("X-Mozilla-", StringComparison.OrdinalIgnoreCase) && !l.StartsWith("X-PstMbox-", StringComparison.OrdinalIgnoreCase) && !l.StartsWith(">From ", StringComparison.Ordinal) && !l.StartsWith("From ", StringComparison.Ordinal)).ToList();
         if (kept.Count > 0) p.Set(P.TransportHeaders, string.Join("\r\n", kept) + "\r\n\r\n");
 
         var subject = mime.Subject ?? "";
@@ -158,9 +173,9 @@ public static class MimeToMapi
 
         if (mime.Body != null) FillBody(m, raw, mime);
 
-        var flags = ReadFlags(raw);
-        ApplyProps(m, Own(PropBlob.Header), Own(PropBlob.RecipientHeader));
-        ApplyFlags(m, flags, Own("X-Mozilla-Keys"), mime.Headers["Keywords"], Own("X-Mozilla-Status") != null, !top || Own("Status")?.Contains('R') == true);
+        var flags = state?.Flags ?? ReadFlags(lines);
+        ApplyProps(m, Own(PropBlob.Header), Own(PropBlob.RecipientHeader), lines);
+        ApplyFlags(m, flags, state?.Keys ?? Own("X-Mozilla-Keys"), mime.Headers["Keywords"], state != null || Own("X-Mozilla-Status") != null, !top || Own("Status")?.Contains('R') == true);
         return m;
     }
 
@@ -242,12 +257,12 @@ public static class MimeToMapi
 
     // ---- flags, tags and Outlook-only data ----
 
-    static void ApplyProps(MapiMessage m, string? props, string? people)
+    static void ApplyProps(MapiMessage m, string? props, string? people, List<string> headers)
     {
         if (PropBlob.Decode(props) is { } bag)
             foreach (var (k, v) in bag.Items) m.Props.Items[k] = v;
         // Only trust the stored list while it still describes the same people.
-        if (PropBlob.DecodeList(people) is { } list && (m.Recipients.Count == 0 || list.Count == m.Recipients.Count))
+        if (PropBlob.DecodeList(people) is var (addressees, list) && (m.Recipients.Count == 0 || list.Count == m.Recipients.Count || addressees == PropBlob.Addressees(headers)))
         {
             m.Recipients.Clear();
             m.Recipients.AddRange(list);
@@ -263,40 +278,7 @@ public static class MimeToMapi
     {
         foreach (var (k, v) in DefaultTags) if (v.Equals(category, StringComparison.OrdinalIgnoreCase)) return k;
         var key = string.Concat(category.Trim().ToLowerInvariant().Select(c => " ()/{%*<>\\\"".Contains(c) ? '_' : c));
-        return key.Any(c => c > 126) ? ModifiedUtf7(key) : key;
-    }
-
-    static string ModifiedUtf7(string s)
-    {
-        var sb = new StringBuilder();
-        for (int i = 0; i < s.Length;)
-        {
-            if (s[i] is >= ' ' and <= '~') { sb.Append(s[i] == '&' ? "&-" : s[i].ToString()); i++; continue; }
-            int j = i;
-            while (j < s.Length && s[j] is < ' ' or > '~') { j++; if (j >= s.Length) break; }
-            sb.Append('&').Append(System.Convert.ToBase64String(Encoding.BigEndianUnicode.GetBytes(s[i..j])).TrimEnd('=').Replace('/', ',')).Append('-');
-            i = j;
-        }
-        return sb.ToString();
-    }
-
-    static string FromModifiedUtf7(string s)
-    {
-        var sb = new StringBuilder();
-        for (int i = 0; i < s.Length; i++)
-        {
-            int end = s[i] == '&' ? s.IndexOf('-', i) : -1;
-            if (end < 0) { sb.Append(s[i]); continue; }
-            if (end == i + 1) sb.Append('&');
-            else
-            {
-                var b64 = s[(i + 1)..end].Replace(',', '/');
-                try { sb.Append(Encoding.BigEndianUnicode.GetString(System.Convert.FromBase64String(b64.PadRight((b64.Length + 3) / 4 * 4, '=')))); }
-                catch (FormatException) { return s; }
-            }
-            i = end;
-        }
-        return sb.ToString();
+        return key.Any(c => c > 126) ? ModifiedUtf7.Encode(key) : key;
     }
 
     static void ApplyFlags(MapiMessage m, MozFlags flags, string? keys, string? keywords, bool fromMozilla, bool defaultRead)
@@ -319,7 +301,7 @@ public static class MimeToMapi
         var tags = (keys ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
             .Where(t => !t.Equals("nonjunk", StringComparison.OrdinalIgnoreCase) && !t.Equals("junk", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("$forwarded", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("$mdnsent", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("$has", StringComparison.OrdinalIgnoreCase)).ToList();
         if (stored.Count == 0 && !string.IsNullOrWhiteSpace(keywords)) stored = [.. keywords.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
-        var names = keys == null ? stored : [.. tags.Select(t => stored.FirstOrDefault(s => TagKey(s) == t) ?? DefaultTags.GetValueOrDefault(t) ?? FromModifiedUtf7(t)).Distinct()];
+        var names = keys == null ? stored : [.. tags.Select(t => stored.FirstOrDefault(s => TagKey(s) == t) ?? DefaultTags.GetValueOrDefault(t) ?? ModifiedUtf7.Decode(t)).Distinct()];
         if (names.Count > 0) p.Set(PropName.Keywords, names);
         else p.Remove(PropName.Keywords);
     }
@@ -380,7 +362,7 @@ public static class MimeToMapi
                 case "headers": p.Set(P.TransportHeaders, Encoding.UTF8.GetString(Content((MimePart)e))); continue;
                 case "outlook-props":
                     var both = Encoding.ASCII.GetString(Content((MimePart)e)).Split("\r\n");
-                    ApplyProps(m, both[0], both.ElementAtOrDefault(1));
+                    ApplyProps(m, both[0], both.ElementAtOrDefault(1), HeaderLines(raw));
                     continue;
                 case "rtf":
                     p.Set(P.RtfCompressed, Rtf.Wrap(Content((MimePart)e)));
@@ -429,14 +411,13 @@ public static class MimeToMapi
         return ms.ToArray();
     }
 
-    static Encoding Named(string name)
+    static Encoding Strict(string name)
     {
-        name = name.ToLowerInvariant();
-        if (name is "utf8" or "unicode-1-1-utf-8") return Encoding.UTF8;
-        if (name.StartsWith("cp") && int.TryParse(name.AsSpan(2).TrimStart('-'), out int cp)) return Encoding.GetEncoding(cp);
-        if (name.StartsWith("iso8859")) name = "iso-8859" + name[7..];
-        if (name == "iso-8859-8-i") name = "iso-8859-8";
-        return Encoding.GetEncoding(name);
+        if (name is "utf8" or "unicode-1-1-utf-8") name = "utf-8";
+        else if (name.StartsWith("iso8859", StringComparison.Ordinal)) name = "iso-8859" + name[7..];
+        else if (name == "iso-8859-8-i") name = "iso-8859-8";
+        int page = name.StartsWith("cp", StringComparison.Ordinal) && int.TryParse(name.AsSpan(2).TrimStart('-'), out int cp) ? cp : Encoding.GetEncoding(name).CodePage;
+        return Encoding.GetEncoding(page, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
     }
 
     /// <summary>Text of a part and its code page, or page 0 when the bytes had to be reinterpreted.</summary>
@@ -448,14 +429,13 @@ public static class MimeToMapi
         {
             if (!string.IsNullOrEmpty(charset))
             {
-                var enc = Named(charset);
-                var strict = Encoding.GetEncoding(enc.CodePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-                return (strict.GetString(data), enc.CodePage);
+                var strict = Charsets.GetOrAdd(charset.ToLowerInvariant(), Strict);
+                return (strict.GetString(data), strict.CodePage);
             }
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException) { } // wrong or unknown label (DecoderFallbackException included)
         if (System.Text.Unicode.Utf8.IsValid(data)) return (Encoding.UTF8.GetString(data), charset is null or "" && !data.AsSpan().ContainsAnyInRange((byte)0x80, (byte)0xFF) ? 65001 : 0);
-        return (Encoding.GetEncoding(1252).GetString(data), 0);
+        return (Western.GetString(data), 0);
     }
 
     static string HtmlToText(string html)

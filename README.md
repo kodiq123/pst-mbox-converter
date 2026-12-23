@@ -23,9 +23,10 @@ Se você salvou em uma pasta, copie o arquivo e a pasta `.sbd` de mesmo nome par
 
 **Do Thunderbird para o Outlook**
 
-1. Escolha uma conta do Thunderbird, uma pasta com arquivos MBOX ou um único arquivo MBOX.
-2. Informe o nome do novo `.pst`.
-3. No Outlook, use *Arquivo > Abrir e exportar > Abrir arquivo de dados do Outlook*.
+1. Feche o Thunderbird, para que as últimas leituras, marcações e exclusões já estejam gravadas no disco.
+2. Escolha uma conta do Thunderbird (pastas locais, POP ou IMAP), uma pasta com arquivos MBOX ou maildir, ou um único arquivo MBOX.
+3. Informe o nome do novo `.pst`.
+4. No Outlook, use *Arquivo > Abrir e exportar > Abrir arquivo de dados do Outlook*.
 
 Cada conversão gera um relatório com a contagem de cada pasta na origem, no destino e na conferência, além de qualquer ocorrência.
 
@@ -33,7 +34,7 @@ Cada conversão gera um relatório com a contagem de cada pasta na origem, no de
 
 | Item | PST/OST → MBOX | MBOX → PST |
 |---|---|---|
-| Árvore de pastas, inclusive vazias | Sim | Sim |
+| Árvore de pastas, inclusive vazias, com nomes e descrições | Sim | Sim |
 | Texto, HTML e RTF | Sim | Sim |
 | Anexos, imagens no corpo e mensagens anexadas | Sim | Sim |
 | Remetente, destinatários (com Cco), datas e cabeçalhos originais | Sim | Sim |
@@ -41,20 +42,22 @@ Cada conversão gera um relatório com a contagem de cada pasta na origem, no de
 | Categorias e etiquetas | Sim | Sim |
 | Contatos e agenda | Como mensagens, mais arquivos `.vcf` e `.ics` para importar | Voltam a ser itens do Outlook quando vieram de um PST convertido por este programa |
 
-O que só existe no Outlook, como lembretes, campos personalizados e tarefas, é guardado em cabeçalhos privados (`X-PstMbox-*`) e restaurado ao converter de volta para PST.
+O que só existe no Outlook, como lembretes, campos personalizados e tarefas, é guardado em cabeçalhos privados (`X-PstMbox-*`) e restaurado ao converter de volta para PST. A exceção são os dados que um e-mail forjado poderia usar para fazer o Outlook acessar um endereço externo: o som do lembrete e o caminho de anexos que são só um link (arquivos na nuvem). Um anexo desses vira um arquivo de texto com o endereço.
 
 Os arquivos de origem são abertos somente para leitura, e o destino nunca é sobrescrito. O resultado só recebe o nome definitivo depois de completo; se você cancelar, nada pela metade fica no disco. Nenhum dado sai do computador.
 
 ## Limites
 
-- **Contas IMAP:** o Thunderbird só tem em disco as mensagens que baixou por inteiro. Antes de converter, ative a sincronização de todas as mensagens da conta. O mesmo vale para itens de um `.ost` dos quais o Outlook baixou apenas o cabeçalho; o relatório indica quantos são.
+- **Contas IMAP:** o Thunderbird só tem em disco as mensagens que baixou por inteiro. Antes de converter, ative a sincronização de todas as mensagens da conta. O mesmo vale para itens de um `.ost` dos quais o Outlook baixou apenas o cabeçalho. O programa avisa quantas mensagens estão só no servidor.
+- **Pastas ocultas:** as pastas internas que o Outlook não mostra, como itens recuperáveis e caches de contatos, ficam de fora. O relatório lista quais são e quantos itens têm; para convertê-las também, marque *Incluir pastas ocultas*.
 - **Nomes de pasta:** o Windows não aceita caracteres como `/` e `:` em nomes de arquivo. No Thunderbird eles aparecem como `／` e `：`; na volta para PST o nome original é restaurado.
 - **Mensagens excluídas no Thunderbird**, mas ainda não compactadas, ficam de fora, a menos que você marque a opção correspondente.
 - **Catálogo de endereços e calendário do próprio Thunderbird** não ficam em MBOX e não são convertidos.
 - **Regras, assinaturas e configurações de conta** não são convertidas.
+- **Senha do `.pst`:** ela não criptografa o arquivo. O programa não a pede, e o arquivo convertido sai sem senha.
 - **Tamanho:** o Outlook recusa arquivos acima de 50 GB na configuração padrão. O relatório avisa se isso acontecer.
 - **Mensagens criptografadas** (S/MIME ou PGP) são copiadas como estão e continuam exigindo a chave.
-- **Arquivos `.ost` recentes** usam uma variação do formato que a Microsoft não documenta. O suporte existe, mas foi testado apenas com arquivos gerados nos testes, não com um `.ost` real. O mesmo vale para `.pst` do Outlook 97 a 2002.
+- **Pastas públicas e caixas compartilhadas** guardadas em um `.ost` aparecem separadas das suas pastas. Essa parte só foi testada com arquivos montados para isso, não com os de uma conta real.
 
 ## Linha de comando
 
@@ -82,7 +85,7 @@ dotnet test tests/PstMbox.Tests
 | `src/PstMbox.Cli` | Comando `pstmbox` |
 | `installer` | Script do instalador |
 
-Os arquivos PST gerados são verificados durante o desenvolvimento com o SCANPST e o MAPI da Microsoft, e os MBOX com o Thunderbird 162.
+Os arquivos PST gerados são verificados durante o desenvolvimento com o SCANPST e o MAPI da Microsoft, e os MBOX com o Thunderbird 162. A leitura foi testada com `.pst` dos formatos 97–2002 e 2003 em diante criados pelo MAPI da Microsoft, com `.ost` reais do Outlook 2013 ou mais recente e com contas locais e IMAP do Thunderbird, em MBOX e maildir.
 
 ## Licença
 

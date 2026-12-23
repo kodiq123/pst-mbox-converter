@@ -21,8 +21,8 @@ const string Help = """
     Código de saída: 0 sem perdas, 1 com pendências (veja o relatório), 2 erro.
     """;
 
-var flags = args.Where(a => a.StartsWith("--")).ToHashSet();
-var pos = args.Where(a => !a.StartsWith("--")).ToArray();
+var flags = args.Where(a => a.StartsWith("--", StringComparison.Ordinal)).ToHashSet();
+var pos = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
 var unknown = flags.Except(["--sem-propriedades", "--sem-conferencia", "--pastas-ocultas", "--excluidas", "--help"]).ToList();
 if (pos.Length == 0 || flags.Contains("--help")) { Console.WriteLine(Help); return pos.Length == 0 && flags.Count == 0 ? 2 : 0; }
 if (unknown.Count > 0) { Console.Error.WriteLine("Opção desconhecida: " + string.Join(", ", unknown)); return 2; }
@@ -43,8 +43,8 @@ try
         case ("info", 2):
             using (var r = new PstReader(pos[1]))
             {
-                Console.WriteLine($"{pos[1]}\nFormato: {r.Format}  Nome: {r.DisplayName}\n");
-                Print(r.Root, 0);
+                Console.WriteLine($"{pos[1]}\nFormato: {r.Format}\n");
+                Print(r.Root, 0, r.DisplayName);
                 foreach (var f in r.Outside) Console.WriteLine($"(oculta) {f.Name}: {f.Messages.Count}");
                 foreach (var w in r.Warnings) Console.WriteLine("Aviso: " + w);
             }
@@ -62,17 +62,17 @@ try
 catch (OperationCanceledException) { Console.Error.WriteLine("\nCancelado. Nenhum arquivo incompleto foi deixado no destino."); return 2; }
 catch (Exception e) when (e is PstException or IOException or UnauthorizedAccessException or InvalidDataException) { Console.Error.WriteLine("\nErro: " + e.Message); return 2; }
 
-static void Print(PstFolder f, int depth)
+static void Print(PstFolder f, int depth, string name)
 {
-    Console.WriteLine($"{new string(' ', depth * 2)}{(f.Name == "" ? "(raiz)" : f.Name)}  {f.Messages.Count}");
-    foreach (var c in f.Children) Print(c, depth + 1);
+    Console.WriteLine($"{new string(' ', depth * 2)}{name}  {f.Messages.Count}");
+    foreach (var c in f.Children) Print(c, depth + 1, c.Name);
 }
 
 static int Finish(ConversionReport r)
 {
     if (!Console.IsOutputRedirected) Console.Write("\r" + new string(' ', 78) + "\r");
     foreach (var (level, text) in r.Issues.Where(i => i.Level != Severity.Info).Take(20)) Console.WriteLine($"{(level == Severity.Error ? "Erro" : "Aviso")}: {text}");
-    Console.WriteLine($"{r.Converted} de {r.SourceCount} itens convertidos em {r.Elapsed:hh\\:mm\\:ss}.\nDestino: {r.Output}\nRelatório: {r.ReportFile}");
+    Console.WriteLine($"{r.Converted:N0} de {Words.Count(r.SourceCount, "item convertido", "itens convertidos")} em {Words.Duration(r.Elapsed)}.\nDestino: {r.Output}\nRelatório: {r.ReportFile}");
     return r.Success ? 0 : 1;
 }
 

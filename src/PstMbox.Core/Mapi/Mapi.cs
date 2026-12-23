@@ -59,7 +59,7 @@ public static class P
         Body = 0x1000, RtfCompressed = 0x1009, Html = 0x1013, NativeBody = 0x1016, InternetMessageId = 0x1035, References = 0x1039, InReplyTo = 0x1042,
         IconIndex = 0x1080, LastVerb = 0x1081, LastVerbTime = 0x1082, FlagStatus = 0x1090, FlagCompleteTime = 0x1091, FollowupIcon = 0x1095,
         DisplayName = 0x3001, AddrType = 0x3002, EmailAddress = 0x3003, CreationTime = 0x3007, LastModified = 0x3008, SearchKey = 0x300B,
-        ContentCount = 0x3602, UnreadCount = 0x3603, Subfolders = 0x360A, ContainerClass = 0x3613,
+        ContentCount = 0x3602, UnreadCount = 0x3603, Subfolders = 0x360A, ContainerClass = 0x3613, Comment = 0x3004, AttrHidden = 0x10F4,
         IpmSubtree = 0x35E0, IpmWastebasket = 0x35E3, Finder = 0x35E7,
         AttachData = 0x3701, AttachExt = 0x3703, AttachFileName = 0x3704, AttachMethod = 0x3705, AttachLongName = 0x3707, AttachPath = 0x3708, RenderingPosition = 0x370B, AttachLongPath = 0x370D,
         AttachMime = 0x370E, AttachContentId = 0x3712, AttachContentLocation = 0x3713, AttachFlags = 0x3714, AttachHidden = 0x7FFE,
@@ -70,7 +70,7 @@ public static class P
 /// <summary>Bag of properties with typed accessors.</summary>
 public sealed class PropBag
 {
-    public Dictionary<PropKey, PropValue> Items { get; } = [];
+    public Dictionary<PropKey, PropValue> Items { get; } = new(32);
 
     public bool Has(PropKey key) => Items.ContainsKey(key);
     public void Remove(PropKey key) => Items.Remove(key);
