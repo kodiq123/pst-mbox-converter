@@ -1,0 +1,33 @@
+# Third-party notices
+
+This product includes the components below. All of them are distributed under the MIT License, reproduced at the end.
+
+| Component | Copyright |
+|---|---|
+| [MimeKit](https://www.mimekit.net/) | Copyright (c) .NET Foundation and Contributors |
+| [RtfPipe](https://github.com/erdomke/RtfPipe) | Copyright (c) 2018 Eric Domke |
+| [Bouncy Castle for C#](https://www.bouncycastle.org/) | Copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc. |
+| [.NET runtime and WPF](https://github.com/dotnet) | Copyright (c) .NET Foundation and Contributors |
+
+The layout of the 4K-page OST format, which Microsoft does not document, was learned from the source code of
+[XstReader](https://github.com/Dijji/XstReader). The setup program is built with [Inno Setup](https://jrsoftware.org/).
+
+## MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

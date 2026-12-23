@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PstMbox.App/PstMbox.App.csproj" />
+    <Project Path="src/PstMbox.Cli/PstMbox.Cli.csproj" />
+    <Project Path="src/PstMbox.Core/PstMbox.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PstMbox.Tests/PstMbox.Tests.csproj" />
+  </Folder>
+</Solution>

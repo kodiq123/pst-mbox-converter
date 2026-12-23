@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+.vs/
+*.user
+TestResults/
+# never commit mailboxes
+*.pst
+*.ost
+*.mbox
+*.partial
